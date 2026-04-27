@@ -43,3 +43,8 @@
   text-align: right;
   margin-top: 4px;
 }
+
+.message-text.decryption-failed {
+  font-style: italic;
+  opacity: 0.6;
+}

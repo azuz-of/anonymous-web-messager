@@ -8,6 +8,7 @@ function HomePage() {
   const navigate = useNavigate();
   const [nickname, setNickname] = useState('');
   const [roomCode, setRoomCode] = useState('');
+  const [passphrase, setPassphrase] = useState('');
   const [mode, setMode] = useState('create'); // 'create' or 'join'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -47,12 +48,18 @@ function HomePage() {
       setError('Please create a session first');
       return;
     }
+    if (passphrase.length < 8) {
+      setError('Passphrase must be at least 8 characters');
+      return;
+    }
 
     setLoading(true);
     setError('');
 
     try {
       const room = await apiService.createRoom('', 30, null);
+      sessionService.setRoomPassphrase(room.code, passphrase);
+      setPassphrase('');
       navigate(`/room/${room.code}`);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to create room');
@@ -71,12 +78,18 @@ function HomePage() {
       setError('Please enter a room code');
       return;
     }
+    if (passphrase.length < 8) {
+      setError('Passphrase must be at least 8 characters');
+      return;
+    }
 
     setLoading(true);
     setError('');
 
     try {
       const room = await apiService.joinRoom(roomCode.trim().toUpperCase());
+      sessionService.setRoomPassphrase(room.code, passphrase);
+      setPassphrase('');
       navigate(`/room/${room.code}`);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to join room');
@@ -129,7 +142,21 @@ function HomePage() {
 
             {mode === 'create' ? (
               <form onSubmit={handleCreateRoom} className="home-form">
-                <p className="info-text">Create a new chat room</p>
+                <p className="info-text">Create a new encrypted chat room</p>
+                <div className="form-group">
+                  <label htmlFor="createPassphrase">Room Passphrase</label>
+                  <input
+                    id="createPassphrase"
+                    type="password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder="Min 8 characters"
+                    minLength={8}
+                    required
+                    disabled={loading}
+                  />
+                  <small className="form-hint">Share this passphrase with people you invite. Messages are encrypted with it.</small>
+                </div>
                 {error && <div className="error-message">{error}</div>}
                 <button type="submit" disabled={loading} className="btn btn-primary">
                   {loading ? 'Creating...' : 'Create Room'}
@@ -149,6 +176,19 @@ function HomePage() {
                     required
                     disabled={loading}
                     style={{ textTransform: 'uppercase' }}
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="joinPassphrase">Room Passphrase</label>
+                  <input
+                    id="joinPassphrase"
+                    type="password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder="Enter the room passphrase"
+                    minLength={8}
+                    required
+                    disabled={loading}
                   />
                 </div>
                 {error && <div className="error-message">{error}</div>}

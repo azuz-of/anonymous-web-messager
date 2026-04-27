@@ -13,7 +13,9 @@ function MessageItem({ message }) {
         {!isOwnMessage && (
           <div className="message-sender">{message.session_nickname}</div>
         )}
-        <div className="message-text">{message.content}</div>
+        <div className={`message-text${message.content === '[Decryption failed - wrong passphrase?]' ? ' decryption-failed' : ''}`}>
+          {message.content}
+        </div>
         <div className="message-time">{timeString}</div>
       </div>
     </div>
