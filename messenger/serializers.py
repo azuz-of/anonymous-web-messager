@@ -40,14 +40,13 @@ class MessageSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'timestamp', 'is_deleted', 'reported_count']
     
     def validate_content(self, value):
-        """Sanitize and validate message content."""
+        """Validate message content (may be encrypted ciphertext)."""
         if not value or not value.strip():
             raise serializers.ValidationError("Message content cannot be empty.")
-        # HTML escape to prevent XSS
-        sanitized = html.escape(value.strip())
-        if len(sanitized) > 1000:
-            raise serializers.ValidationError("Message content cannot exceed 1000 characters.")
-        return sanitized
+        stripped = value.strip()
+        if len(stripped) > 2000:
+            raise serializers.ValidationError("Message content cannot exceed 2000 characters.")
+        return stripped
 
 
 class CreateSessionSerializer(serializers.Serializer):

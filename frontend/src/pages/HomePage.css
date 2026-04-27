@@ -133,3 +133,9 @@
 .home-actions {
   margin-top: 20px;
 }
+
+.form-hint {
+  font-size: 0.8rem;
+  color: #888;
+  line-height: 1.3;
+}

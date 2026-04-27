@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { apiService } from '../services/api';
 import { sessionService } from '../services/session';
 import { WebSocketService } from '../services/websocket';
+import { deriveRoomKey, encryptMessage, decryptMessage, isEncryptedPayload } from '../services/crypto';
 import MessageList from '../components/MessageList';
 import MessageInput from '../components/MessageInput';
 import RoomHeader from '../components/RoomHeader';
@@ -15,9 +16,12 @@ function ChatRoom() {
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [wsService, setWsService] = useState(null);
+  const wsServiceRef = useRef(null);
+  const cryptoKeyRef = useRef(null);
   const messagesEndRef = useRef(null);
   const [isOwner, setIsOwner] = useState(false);
+  const [needsPassphrase, setNeedsPassphrase] = useState(false);
+  const [passphraseInput, setPassphraseInput] = useState('');
 
   useEffect(() => {
     // Check session
@@ -26,10 +30,11 @@ function ChatRoom() {
       return;
     }
 
-    loadRoom();
+    initRoom();
     return () => {
-      if (wsService) {
-        wsService.disconnect();
+      if (wsServiceRef.current) {
+        wsServiceRef.current.disconnect();
+        wsServiceRef.current = null;
       }
     };
   }, [roomCode]);
@@ -38,23 +43,74 @@ function ChatRoom() {
     scrollToBottom();
   }, [messages]);
 
+  const initRoom = async () => {
+    const passphrase = sessionService.getRoomPassphrase(roomCode);
+    if (!passphrase) {
+      setNeedsPassphrase(true);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      cryptoKeyRef.current = await deriveRoomKey(passphrase, roomCode);
+      await loadRoom();
+    } catch (err) {
+      setError('Failed to derive encryption key');
+      setLoading(false);
+    }
+  };
+
+  const handlePassphraseSubmit = async (e) => {
+    e.preventDefault();
+    if (passphraseInput.length < 8) {
+      setError('Passphrase must be at least 8 characters');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    sessionService.setRoomPassphrase(roomCode, passphraseInput);
+
+    try {
+      cryptoKeyRef.current = await deriveRoomKey(passphraseInput, roomCode);
+      setNeedsPassphrase(false);
+      await loadRoom();
+    } catch (err) {
+      setError('Failed to derive encryption key');
+      setLoading(false);
+    }
+  };
+
+  const decryptContent = async (content) => {
+    if (!isEncryptedPayload(content)) {
+      return content; // Legacy plaintext message
+    }
+    const decrypted = await decryptMessage(content, cryptoKeyRef.current);
+    return decrypted !== null ? decrypted : '[Decryption failed - wrong passphrase?]';
+  };
+
   const loadRoom = async () => {
     try {
       const roomData = await apiService.getRoom(roomCode);
       setRoom(roomData);
-      
-      // Check if current session is owner
-      // owner_session in the response is the session token UUID
+
       const token = sessionService.getToken();
       setIsOwner(roomData.owner_session && roomData.owner_session.toString() === token);
 
-      // Load message history
+      // Load and decrypt message history
       const messagesData = await apiService.getRoomMessages(roomCode);
-      setMessages(messagesData.results.reverse()); // Reverse to show oldest first
+      const reversed = messagesData.results.reverse();
+      const decryptedMessages = await Promise.all(
+        reversed.map(async (msg) => ({
+          ...msg,
+          content: await decryptContent(msg.content),
+        }))
+      );
+      setMessages(decryptedMessages);
 
       // Connect WebSocket
       connectWebSocket(roomData);
-      
+
       setLoading(false);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to load room');
@@ -63,6 +119,10 @@ function ChatRoom() {
   };
 
   const connectWebSocket = (roomData) => {
+    if (wsServiceRef.current) {
+      wsServiceRef.current.disconnect();
+    }
+
     const token = sessionService.getToken();
     const ws = new WebSocketService(
       roomCode,
@@ -71,13 +131,14 @@ function ChatRoom() {
       handleWebSocketError,
       handleWebSocketClose
     );
-    
+
     ws.connect();
-    setWsService(ws);
+    wsServiceRef.current = ws;
   };
 
-  const handleNewMessage = (messageData) => {
-    setMessages((prev) => [...prev, messageData]);
+  const handleNewMessage = async (messageData) => {
+    const decryptedContent = await decryptContent(messageData.content);
+    setMessages((prev) => [...prev, { ...messageData, content: decryptedContent }]);
   };
 
   const handleWebSocketError = (errorMessage) => {
@@ -89,24 +150,24 @@ function ChatRoom() {
     console.log('WebSocket closed, attempting to reconnect...');
   };
 
-  const handleSendMessage = (content) => {
-    if (wsService && wsService.sendMessage(content)) {
-      // Message sent via WebSocket
+  const handleSendMessage = async (content) => {
+    const encrypted = await encryptMessage(content, cryptoKeyRef.current);
+
+    if (wsServiceRef.current && wsServiceRef.current.sendMessage(encrypted)) {
       return true;
     } else {
-      // Fallback to REST API
-      apiService.sendMessage(roomCode, content)
-        .then((message) => {
-          handleNewMessage({
-            id: message.id,
-            session_nickname: message.session_nickname,
-            content: message.content,
-            timestamp: message.timestamp,
-          });
-        })
-        .catch((err) => {
-          setError(err.response?.data?.error || 'Failed to send message');
+      try {
+        const message = await apiService.sendMessage(roomCode, encrypted);
+        const decryptedContent = await decryptContent(message.content);
+        handleNewMessage({
+          id: message.id,
+          session_nickname: message.session_nickname,
+          content: decryptedContent,
+          timestamp: message.timestamp,
         });
+      } catch (err) {
+        setError(err.response?.data?.error || 'Failed to send message');
+      }
       return false;
     }
   };
@@ -117,8 +178,36 @@ function ChatRoom() {
 
   const handleCopyRoomCode = () => {
     navigator.clipboard.writeText(roomCode);
-    // You could show a toast notification here
   };
+
+  if (needsPassphrase) {
+    return (
+      <div className="chat-room">
+        <div className="passphrase-prompt">
+          <h2>Enter Room Passphrase</h2>
+          <p>This room uses end-to-end encryption. Enter the passphrase to decrypt messages.</p>
+          <form onSubmit={handlePassphraseSubmit}>
+            <input
+              type="password"
+              value={passphraseInput}
+              onChange={(e) => setPassphraseInput(e.target.value)}
+              placeholder="Room passphrase"
+              minLength={8}
+              required
+              autoFocus
+            />
+            {error && <div className="error-message">{error}</div>}
+            <button type="submit" className="btn btn-primary">
+              Unlock Room
+            </button>
+          </form>
+          <button onClick={() => navigate('/')} className="btn btn-secondary">
+            Go Back
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -149,14 +238,14 @@ function ChatRoom() {
         isOwner={isOwner}
         onCopyCode={handleCopyRoomCode}
       />
-      
+
       {error && <div className="error-banner">{error}</div>}
-      
+
       <div className="chat-messages-container">
         <MessageList messages={messages} />
         <div ref={messagesEndRef} />
       </div>
-      
+
       <MessageInput onSendMessage={handleSendMessage} />
     </div>
   );
