@@ -82,8 +82,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         """Handle incoming chat message."""
         content = data.get('content', '').strip()
         
-        # Validate and sanitize
-        if not content or len(content) > 1000:
+        # Validate content (may be encrypted ciphertext)
+        if not content or len(content) > 2000:
             await self.send(text_data=json.dumps({
                 'type': 'error',
                 'message': 'Invalid message content'
@@ -104,12 +104,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
         
         cache.set(cache_key, count + 1, 60)  # 60 seconds
         
-        # Sanitize content
-        sanitized_content = sanitize_input(content, max_length=1000)
-        
-        # Save message to database
-        message = await self.save_message(sanitized_content)
-        
+        # Save message to database (content may be encrypted ciphertext)
+        message = await self.save_message(content)
+
         if message:
             # Broadcast message to room group
             await self.channel_layer.group_send(
@@ -119,7 +116,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
                     'message': {
                         'id': message['id'],
                         'session_nickname': self.session.nickname,
-                        'content': sanitized_content,
+                        'content': content,
                         'timestamp': message['timestamp'],
                     }
                 }

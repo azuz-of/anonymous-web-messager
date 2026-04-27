@@ -81,7 +81,7 @@ class Message(models.Model):
     """Chat message model."""
     room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name='messages')
     session = models.ForeignKey(Session, on_delete=models.SET_NULL, null=True, related_name='messages')
-    content = models.TextField(validators=[MaxLengthValidator(1000)])
+    content = models.TextField(validators=[MaxLengthValidator(2000)])
     timestamp = models.DateTimeField(auto_now_add=True)
     is_deleted = models.BooleanField(default=False)
     reported_count = models.IntegerField(default=0)

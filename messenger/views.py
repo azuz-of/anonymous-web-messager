@@ -179,16 +179,15 @@ def send_message(request):
     except Room.DoesNotExist:
         return Response({'error': 'Room not found'}, status=status.HTTP_404_NOT_FOUND)
     
-    # Validate and sanitize content
-    sanitized_content = sanitize_input(content, max_length=1000)
-    if not sanitized_content:
-        return Response({'error': 'Message content cannot be empty'}, status=status.HTTP_400_BAD_REQUEST)
-    
+    # Validate content length (content may be encrypted ciphertext)
+    if len(content) > 2000:
+        return Response({'error': 'Message content too long'}, status=status.HTTP_400_BAD_REQUEST)
+
     # Create message
     message = Message.objects.create(
         room=room,
         session=session,
-        content=sanitized_content
+        content=content
     )
     
     # Log audit event
