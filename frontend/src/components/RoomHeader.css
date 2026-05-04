@@ -76,3 +76,17 @@
 .copy-button:hover {
   background: #f0f0f0;
 }
+
+.verify-button {
+  background: none;
+  border: none;
+  font-size: 1.5rem;
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 6px;
+  transition: background 0.2s;
+}
+
+.verify-button:hover {
+  background: #f0f0f0;
+}

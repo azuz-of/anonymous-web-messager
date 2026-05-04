@@ -3,8 +3,8 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from django.core.cache import cache
 from django.utils import timezone
-from .models import Session, Room, Message, AuditLog
-from .utils import sanitize_input, log_audit_event
+from .models import Session, Room, Message, AuditLog, MediaAttachment
+from .utils import log_audit_event
 
 
 class ChatConsumer(AsyncWebsocketConsumer):
@@ -81,7 +81,9 @@ class ChatConsumer(AsyncWebsocketConsumer):
     async def handle_chat_message(self, data):
         """Handle incoming chat message."""
         content = data.get('content', '').strip()
-        
+        is_ephemeral = bool(data.get('is_ephemeral', False))
+        attachment_id = data.get('attachment_id')
+
         # Validate content (may be encrypted ciphertext)
         if not content or len(content) > 2000:
             await self.send(text_data=json.dumps({
@@ -89,23 +91,23 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 'message': 'Invalid message content'
             }))
             return
-        
+
         # Rate limiting check
         cache_key = f"ratelimit:ws:{self.session.session_token}"
         count = cache.get(cache_key, 0)
         if count >= 10:  # 10 messages per minute
-            await self.log_audit_async('rate_limit', self.session, self.room, 
+            await self.log_audit_async('rate_limit', self.session, self.room,
                                       {'source': 'websocket'})
             await self.send(text_data=json.dumps({
                 'type': 'error',
                 'message': 'Rate limit exceeded. Please slow down.'
             }))
             return
-        
+
         cache.set(cache_key, count + 1, 60)  # 60 seconds
-        
+
         # Save message to database (content may be encrypted ciphertext)
-        message = await self.save_message(content)
+        message = await self.save_message(content, is_ephemeral, attachment_id)
 
         if message:
             # Broadcast message to room group
@@ -118,10 +120,13 @@ class ChatConsumer(AsyncWebsocketConsumer):
                         'session_nickname': self.session.nickname,
                         'content': content,
                         'timestamp': message['timestamp'],
+                        'is_ephemeral': is_ephemeral,
+                        'attachment_id': message.get('attachment_id'),
+                        'attachment_kind': message.get('attachment_kind'),
                     }
                 }
             )
-            
+
             # Log message sent
             await self.log_audit_async('message_send', self.session, self.room)
     
@@ -177,17 +182,34 @@ class ChatConsumer(AsyncWebsocketConsumer):
             return None
     
     @database_sync_to_async
-    def save_message(self, content):
+    def save_message(self, content, is_ephemeral=False, attachment_id=None):
         """Save message to database."""
+        attachment = None
+        if attachment_id:
+            try:
+                attachment = MediaAttachment.objects.get(id=attachment_id, room=self.room)
+            except MediaAttachment.DoesNotExist:
+                attachment = None
         message = Message.objects.create(
             room=self.room,
             session=self.session,
-            content=content
+            content=content,
+            is_ephemeral=is_ephemeral,
+            attachment=attachment,
         )
         return {
             'id': message.id,
-            'timestamp': message.timestamp.isoformat()
+            'timestamp': message.timestamp.isoformat(),
+            'attachment_id': attachment.id if attachment else None,
+            'attachment_kind': attachment.kind if attachment else None,
         }
+
+    async def message_deleted(self, event):
+        """Send message deletion event to WebSocket."""
+        await self.send(text_data=json.dumps({
+            'type': 'message_deleted',
+            'message_id': event['message_id'],
+        }))
     
     @database_sync_to_async
     def log_audit_async(self, event_type, session=None, room=None, details=None):

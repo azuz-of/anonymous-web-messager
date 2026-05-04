@@ -1,0 +1,31 @@
+.audio-message-player {
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  margin-top: 4px;
+}
+
+.audio-message-load {
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  padding: 8px 14px;
+  border-radius: 16px;
+  font-size: 0.9rem;
+  cursor: pointer;
+  margin-top: 4px;
+}
+
+.message-item.own .audio-message-load {
+  background: rgba(255, 255, 255, 0.25);
+  color: white;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.audio-message-load:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.audio-message-load:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

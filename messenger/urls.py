@@ -14,8 +14,13 @@ urlpatterns = [
     
     # Messaging
     path('api/messages/send/', views.send_message, name='send_message'),
+    path('api/messages/<int:message_id>/', views.delete_message, name='delete_message'),
     path('api/messages/<int:message_id>/report/', views.report_message, name='report_message'),
     
+    # Media
+    path('api/media/upload/', views.upload_attachment, name='upload_attachment'),
+    path('api/media/<int:attachment_id>/', views.get_attachment, name='get_attachment'),
+
     # Moderation
     path('api/moderation/block-session/', views.block_session, name='block_session'),
     path('api/moderation/reports/', views.get_reports, name='get_reports'),

@@ -2,7 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import './RoomHeader.css';
 
-function RoomHeader({ roomCode, roomName, isOwner, onCopyCode }) {
+function RoomHeader({ roomCode, roomName, isOwner, onCopyCode, onVerify }) {
   const navigate = useNavigate();
 
   return (
@@ -18,6 +18,11 @@ function RoomHeader({ roomCode, roomName, isOwner, onCopyCode }) {
           {roomName && <p className="room-name">{roomName}</p>}
           {isOwner && <span className="owner-badge">Owner</span>}
         </div>
+        {onVerify && (
+          <button onClick={onVerify} className="verify-button" title="Verify safety number">
+            🔐
+          </button>
+        )}
         <button onClick={onCopyCode} className="copy-button" title="Copy room code">
           📋
         </button>

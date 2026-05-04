@@ -6,13 +6,13 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q, Count
 from django.core.paginator import Paginator
-from .models import Session, Room, Message, AuditLog, BannedSession
+from .models import Session, Room, Message, AuditLog, BannedSession, MediaAttachment
 from .serializers import (
     SessionSerializer, RoomSerializer, MessageSerializer,
     CreateSessionSerializer, CreateRoomSerializer, JoinRoomSerializer,
     ReportMessageSerializer, AuditLogSerializer, BannedSessionSerializer
 )
-from .utils import get_client_ip, get_session_from_token, log_audit_event, sanitize_input
+from .utils import get_client_ip, get_session_from_token, log_audit_event
 
 
 @api_view(['POST'])
@@ -170,24 +170,35 @@ def send_message(request):
     
     room_code = request.data.get('room_code')
     content = request.data.get('content', '').strip()
-    
+    is_ephemeral = bool(request.data.get('is_ephemeral', False))
+    attachment_id = request.data.get('attachment_id')
+
     if not room_code or not content:
         return Response({'error': 'room_code and content required'}, status=status.HTTP_400_BAD_REQUEST)
-    
+
     try:
         room = Room.objects.get(code=room_code.upper(), is_active=True)
     except Room.DoesNotExist:
         return Response({'error': 'Room not found'}, status=status.HTTP_404_NOT_FOUND)
-    
+
     # Validate content length (content may be encrypted ciphertext)
     if len(content) > 2000:
         return Response({'error': 'Message content too long'}, status=status.HTTP_400_BAD_REQUEST)
+
+    attachment = None
+    if attachment_id:
+        try:
+            attachment = MediaAttachment.objects.get(id=attachment_id, room=room)
+        except MediaAttachment.DoesNotExist:
+            attachment = None
 
     # Create message
     message = Message.objects.create(
         room=room,
         session=session,
-        content=content
+        content=content,
+        is_ephemeral=is_ephemeral,
+        attachment=attachment,
     )
     
     # Log audit event
@@ -195,6 +206,54 @@ def send_message(request):
     
     serializer = MessageSerializer(message)
     return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+def delete_message(request, message_id):
+    """Delete a message. Sender can always delete; ephemeral messages can be deleted by any session."""
+    token = request.headers.get('X-Session-Token') or request.data.get('session_token')
+    if not token:
+        return Response({'error': 'Session token required'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    session = get_session_from_token(token)
+    if not session:
+        return Response({'error': 'Invalid or expired session'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    try:
+        message = Message.objects.get(id=message_id, is_deleted=False)
+    except Message.DoesNotExist:
+        return Response({'error': 'Message not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    # Authorization: sender can always delete; ephemeral messages can be burned by anyone
+    if message.session != session and not message.is_ephemeral:
+        return Response({'error': 'Not authorized to delete this message'}, status=status.HTTP_403_FORBIDDEN)
+
+    room_code = message.room.code
+    message.is_deleted = True
+    message.save(update_fields=['is_deleted'])
+
+    # Hard-delete the attachment blob so burned voice messages don't linger
+    if message.attachment_id:
+        try:
+            message.attachment.delete()
+        except Exception:
+            pass
+
+    # Broadcast deletion to room
+    from channels.layers import get_channel_layer
+    from asgiref.sync import async_to_sync
+    channel_layer = get_channel_layer()
+    if channel_layer:
+        async_to_sync(channel_layer.group_send)(
+            f'chat_{room_code}',
+            {'type': 'message_deleted', 'message_id': message_id}
+        )
+
+    log_audit_event('admin_action', session=session, room=message.room,
+                    ip_address=get_client_ip(request),
+                    details={'action': 'delete_message', 'message_id': message_id, 'ephemeral': message.is_ephemeral})
+
+    return Response({'message': 'Message deleted'}, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
@@ -273,6 +332,72 @@ def block_session(request):
         return Response({'error': 'Room not found'}, status=status.HTTP_404_NOT_FOUND)
     except Session.DoesNotExist:
         return Response({'error': 'Target session not found'}, status=status.HTTP_404_NOT_FOUND)
+
+
+@api_view(['POST'])
+def upload_attachment(request):
+    """Upload an encrypted media blob (e.g. voice message) for a room."""
+    import base64
+    token = request.headers.get('X-Session-Token') or request.data.get('session_token')
+    if not token:
+        return Response({'error': 'Session token required'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    session = get_session_from_token(token)
+    if not session:
+        return Response({'error': 'Invalid or expired session'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    room_code = request.data.get('room_code')
+    encrypted_b64 = request.data.get('encrypted_data')
+    kind = request.data.get('kind', 'audio')
+
+    if not room_code or not encrypted_b64:
+        return Response({'error': 'room_code and encrypted_data required'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        room = Room.objects.get(code=room_code.upper(), is_active=True)
+    except Room.DoesNotExist:
+        return Response({'error': 'Room not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    try:
+        blob = base64.b64decode(encrypted_b64)
+    except Exception:
+        return Response({'error': 'Invalid base64 data'}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Cap individual attachments at 5MB encrypted
+    if len(blob) > 5 * 1024 * 1024:
+        return Response({'error': 'Attachment too large'}, status=status.HTTP_400_BAD_REQUEST)
+
+    attachment = MediaAttachment.objects.create(
+        room=room,
+        session=session,
+        kind=kind,
+        encrypted_data=blob,
+    )
+    return Response({'id': attachment.id, 'kind': attachment.kind}, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+def get_attachment(request, attachment_id):
+    """Fetch an encrypted media blob. Returns base64-encoded data."""
+    import base64
+    token = request.headers.get('X-Session-Token') or request.query_params.get('session_token')
+    if not token:
+        return Response({'error': 'Session token required'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    session = get_session_from_token(token)
+    if not session:
+        return Response({'error': 'Invalid or expired session'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    try:
+        attachment = MediaAttachment.objects.get(id=attachment_id)
+    except MediaAttachment.DoesNotExist:
+        return Response({'error': 'Attachment not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    return Response({
+        'id': attachment.id,
+        'kind': attachment.kind,
+        'encrypted_data': base64.b64encode(bytes(attachment.encrypted_data)).decode('ascii'),
+    })
 
 
 @api_view(['GET'])

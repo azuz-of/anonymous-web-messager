@@ -77,6 +77,21 @@ class Room(models.Model):
         super().save(*args, **kwargs)
 
 
+class MediaAttachment(models.Model):
+    """Encrypted media blob (audio, etc.) attached to a message."""
+    KIND_CHOICES = [('audio', 'Audio')]
+    room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name='attachments')
+    session = models.ForeignKey(Session, on_delete=models.SET_NULL, null=True, related_name='attachments')
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='audio')
+    encrypted_data = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'media_attachments'
+        indexes = [models.Index(fields=['room', 'created_at'])]
+        ordering = ['-created_at']
+
+
 class Message(models.Model):
     """Chat message model."""
     room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name='messages')
@@ -84,6 +99,8 @@ class Message(models.Model):
     content = models.TextField(validators=[MaxLengthValidator(2000)])
     timestamp = models.DateTimeField(auto_now_add=True)
     is_deleted = models.BooleanField(default=False)
+    is_ephemeral = models.BooleanField(default=False)
+    attachment = models.ForeignKey(MediaAttachment, on_delete=models.SET_NULL, null=True, blank=True, related_name='messages')
     reported_count = models.IntegerField(default=0)
 
     class Meta:

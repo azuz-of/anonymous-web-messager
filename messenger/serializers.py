@@ -32,11 +32,14 @@ class MessageSerializer(serializers.ModelSerializer):
     """Serializer for Message model."""
     session_nickname = serializers.CharField(source='session.nickname', read_only=True)
     room_code = serializers.CharField(source='room.code', read_only=True)
-    
+    attachment_id = serializers.IntegerField(source='attachment.id', read_only=True, default=None)
+    attachment_kind = serializers.CharField(source='attachment.kind', read_only=True, default=None)
+
     class Meta:
         model = Message
-        fields = ['id', 'room', 'room_code', 'session', 'session_nickname', 
-                  'content', 'timestamp', 'is_deleted', 'reported_count']
+        fields = ['id', 'room', 'room_code', 'session', 'session_nickname',
+                  'content', 'timestamp', 'is_deleted', 'is_ephemeral',
+                  'attachment_id', 'attachment_kind', 'reported_count']
         read_only_fields = ['id', 'timestamp', 'is_deleted', 'reported_count']
     
     def validate_content(self, value):
