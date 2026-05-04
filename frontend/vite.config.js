@@ -9,11 +9,11 @@ export default defineConfig({
     allowedHosts: ['yupiterit.uz'],
     proxy: {
       '/api': {
-        target: 'http://yupiterit.uz',
+        target: process.env.VITE_API_TARGET || 'http://backend:8000',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://yupiterit.uz',
+        target: process.env.VITE_WS_TARGET || 'ws://backend:8000',
         ws: true,
       },
     },

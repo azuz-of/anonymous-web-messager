@@ -68,11 +68,33 @@ export const apiService = {
   },
 
   // Messaging
-  async sendMessage(roomCode, content) {
-    const response = await api.post('/messages/send/', {
+  async sendMessage(roomCode, content, options = {}) {
+    const body = {
       room_code: roomCode,
       content,
+      is_ephemeral: !!options.isEphemeral,
+    };
+    if (options.attachmentId) body.attachment_id = options.attachmentId;
+    const response = await api.post('/messages/send/', body);
+    return response.data;
+  },
+
+  async deleteMessage(messageId) {
+    const response = await api.delete(`/messages/${messageId}/`);
+    return response.data;
+  },
+
+  async uploadAttachment(roomCode, encryptedDataB64, kind = 'audio') {
+    const response = await api.post('/media/upload/', {
+      room_code: roomCode,
+      encrypted_data: encryptedDataB64,
+      kind,
     });
+    return response.data;
+  },
+
+  async getAttachment(attachmentId) {
+    const response = await api.get(`/media/${attachmentId}/`);
     return response.data;
   },
 

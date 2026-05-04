@@ -3,10 +3,11 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { apiService } from '../services/api';
 import { sessionService } from '../services/session';
 import { WebSocketService } from '../services/websocket';
-import { deriveRoomKey, encryptMessage, decryptMessage, isEncryptedPayload } from '../services/crypto';
+import { deriveRoomKey, encryptMessage, decryptMessage, isEncryptedPayload, deriveFingerprint, encryptBlob } from '../services/crypto';
 import MessageList from '../components/MessageList';
 import MessageInput from '../components/MessageInput';
 import RoomHeader from '../components/RoomHeader';
+import VerifyModal from '../components/VerifyModal';
 import './ChatRoom.css';
 
 function ChatRoom() {
@@ -22,6 +23,9 @@ function ChatRoom() {
   const [isOwner, setIsOwner] = useState(false);
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [passphraseInput, setPassphraseInput] = useState('');
+  const [showVerify, setShowVerify] = useState(false);
+  const [fingerprint, setFingerprint] = useState(null);
+  const [cryptoKey, setCryptoKey] = useState(null);
 
   useEffect(() => {
     // Check session
@@ -52,7 +56,9 @@ function ChatRoom() {
     }
 
     try {
-      cryptoKeyRef.current = await deriveRoomKey(passphrase, roomCode);
+      const key = await deriveRoomKey(passphrase, roomCode);
+      cryptoKeyRef.current = key;
+      setCryptoKey(key);
       await loadRoom();
     } catch (err) {
       setError('Failed to derive encryption key');
@@ -72,7 +78,9 @@ function ChatRoom() {
     sessionService.setRoomPassphrase(roomCode, passphraseInput);
 
     try {
-      cryptoKeyRef.current = await deriveRoomKey(passphraseInput, roomCode);
+      const key = await deriveRoomKey(passphraseInput, roomCode);
+      cryptoKeyRef.current = key;
+      setCryptoKey(key);
       setNeedsPassphrase(false);
       await loadRoom();
     } catch (err) {
@@ -131,14 +139,29 @@ function ChatRoom() {
       handleWebSocketError,
       handleWebSocketClose
     );
+    ws.onMessageDeleted = handleMessageDeleted;
+    ws.onOpen = () => setError('');
 
     ws.connect();
     wsServiceRef.current = ws;
   };
 
+  const handleMessageDeleted = (messageId) => {
+    setMessages((prev) => prev.filter((m) => m.id !== messageId));
+  };
+
   const handleNewMessage = async (messageData) => {
     const decryptedContent = await decryptContent(messageData.content);
     setMessages((prev) => [...prev, { ...messageData, content: decryptedContent }]);
+  };
+
+  const handleBurnExpired = async (messageId) => {
+    setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    try {
+      await apiService.deleteMessage(messageId);
+    } catch (err) {
+      // Already deleted or network error - safe to ignore
+    }
   };
 
   const handleWebSocketError = (errorMessage) => {
@@ -150,25 +173,53 @@ function ChatRoom() {
     console.log('WebSocket closed, attempting to reconnect...');
   };
 
-  const handleSendMessage = async (content) => {
+  const handleSendMessage = async (content, options = {}) => {
     const encrypted = await encryptMessage(content, cryptoKeyRef.current);
+    const isEphemeral = !!options.isEphemeral;
 
-    if (wsServiceRef.current && wsServiceRef.current.sendMessage(encrypted)) {
+    if (wsServiceRef.current && wsServiceRef.current.sendMessage(encrypted, { isEphemeral })) {
       return true;
     } else {
       try {
-        const message = await apiService.sendMessage(roomCode, encrypted);
+        const message = await apiService.sendMessage(roomCode, encrypted, { isEphemeral });
         const decryptedContent = await decryptContent(message.content);
         handleNewMessage({
           id: message.id,
           session_nickname: message.session_nickname,
           content: decryptedContent,
           timestamp: message.timestamp,
+          is_ephemeral: message.is_ephemeral,
         });
       } catch (err) {
         setError(err.response?.data?.error || 'Failed to send message');
       }
       return false;
+    }
+  };
+
+  const handleSendVoice = async (blob, options = {}) => {
+    try {
+      const encryptedB64 = await encryptBlob(blob, cryptoKeyRef.current);
+      const upload = await apiService.uploadAttachment(roomCode, encryptedB64, 'audio');
+      // Send a placeholder message that references the attachment
+      const placeholderText = '🎤 Voice message';
+      const encrypted = await encryptMessage(placeholderText, cryptoKeyRef.current);
+      const isEphemeral = !!options.isEphemeral;
+      if (wsServiceRef.current && wsServiceRef.current.sendMessage(encrypted, { isEphemeral, attachmentId: upload.id })) {
+        return;
+      }
+      const message = await apiService.sendMessage(roomCode, encrypted, { isEphemeral, attachmentId: upload.id });
+      handleNewMessage({
+        id: message.id,
+        session_nickname: message.session_nickname,
+        content: placeholderText,
+        timestamp: message.timestamp,
+        is_ephemeral: message.is_ephemeral,
+        attachment_id: message.attachment_id,
+        attachment_kind: message.attachment_kind,
+      });
+    } catch (err) {
+      setError(err.response?.data?.error || 'Failed to send voice message');
     }
   };
 
@@ -178,6 +229,14 @@ function ChatRoom() {
 
   const handleCopyRoomCode = () => {
     navigator.clipboard.writeText(roomCode);
+  };
+
+  const handleVerify = async () => {
+    const passphrase = sessionService.getRoomPassphrase(roomCode);
+    if (!passphrase) return;
+    const fp = await deriveFingerprint(passphrase, roomCode);
+    setFingerprint(fp);
+    setShowVerify(true);
   };
 
   if (needsPassphrase) {
@@ -237,16 +296,20 @@ function ChatRoom() {
         roomName={room?.name}
         isOwner={isOwner}
         onCopyCode={handleCopyRoomCode}
+        onVerify={handleVerify}
       />
+      {showVerify && (
+        <VerifyModal fingerprint={fingerprint} onClose={() => setShowVerify(false)} />
+      )}
 
       {error && <div className="error-banner">{error}</div>}
 
       <div className="chat-messages-container">
-        <MessageList messages={messages} />
+        <MessageList messages={messages} onBurnExpired={handleBurnExpired} cryptoKey={cryptoKey} />
         <div ref={messagesEndRef} />
       </div>
 
-      <MessageInput onSendMessage={handleSendMessage} />
+      <MessageInput onSendMessage={handleSendMessage} onSendVoice={handleSendVoice} />
     </div>
   );
 }

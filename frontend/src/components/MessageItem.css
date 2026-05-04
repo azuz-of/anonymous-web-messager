@@ -48,3 +48,26 @@
   font-style: italic;
   opacity: 0.6;
 }
+
+.message-item.ephemeral .message-content {
+  border: 1px solid rgba(255, 94, 98, 0.5);
+  position: relative;
+}
+
+.message-item.ephemeral.own .message-content {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.burn-countdown {
+  color: #ff5e62;
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.message-item.own .burn-countdown {
+  color: #ffe0d6;
+}
+
+.burn-pending {
+  margin-right: 4px;
+}

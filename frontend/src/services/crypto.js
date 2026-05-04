@@ -100,3 +100,54 @@ export function isEncryptedPayload(content) {
     return false;
   }
 }
+
+/**
+ * Encrypt a binary blob (e.g. audio recording).
+ * Returns a base64 string: IV (12 bytes) prepended to ciphertext, then base64.
+ */
+export async function encryptBlob(blob, cryptoKey) {
+  const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
+  const data = await blob.arrayBuffer();
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    cryptoKey,
+    data
+  );
+  const combined = new Uint8Array(IV_LENGTH + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(ciphertext), IV_LENGTH);
+  return toBase64(combined);
+}
+
+/**
+ * Decrypt a binary blob from base64 (IV-prefixed).
+ * Returns an ArrayBuffer or null on failure.
+ */
+export async function decryptBlob(base64Combined, cryptoKey) {
+  try {
+    const combined = fromBase64(base64Combined);
+    const iv = combined.slice(0, IV_LENGTH);
+    const ct = combined.slice(IV_LENGTH);
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, ct);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Derive a human-comparable fingerprint from a passphrase + room code.
+ * Returns an array of 6 four-digit groups for out-of-band verification.
+ * Two participants with the same passphrase will see the same fingerprint.
+ */
+export async function deriveFingerprint(passphrase, roomCode) {
+  const encoder = new TextEncoder();
+  const input = encoder.encode(`fingerprint-v1:${roomCode}:${passphrase}`);
+  const hash = await crypto.subtle.digest('SHA-256', input);
+  const bytes = new Uint8Array(hash);
+  const groups = [];
+  for (let i = 0; i < 12; i += 2) {
+    const num = (bytes[i] << 8) | bytes[i + 1];
+    groups.push(String(num % 10000).padStart(4, '0'));
+  }
+  return groups;
+}

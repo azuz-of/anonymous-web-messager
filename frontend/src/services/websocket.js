@@ -26,6 +26,7 @@ export class WebSocketService {
       this.ws.onopen = () => {
         console.log('WebSocket connected');
         this.reconnectAttempts = 0;
+        if (this.onOpen) this.onOpen();
       };
 
       this.ws.onmessage = (event) => {
@@ -33,6 +34,8 @@ export class WebSocketService {
           const data = JSON.parse(event.data);
           if (data.type === 'chat_message' && this.onMessage) {
             this.onMessage(data.data);
+          } else if (data.type === 'message_deleted' && this.onMessageDeleted) {
+            this.onMessageDeleted(data.message_id);
           } else if (data.type === 'typing' && this.onTyping) {
             this.onTyping(data);
           } else if (data.type === 'error') {
@@ -46,6 +49,8 @@ export class WebSocketService {
       };
 
       this.ws.onerror = (error) => {
+        // Suppress errors caused by deliberate disconnects (e.g. React StrictMode cleanup)
+        if (this.isManualClose) return;
         console.error('WebSocket error:', error);
         if (this.onError) {
           this.onError('WebSocket connection error');
@@ -57,8 +62,8 @@ export class WebSocketService {
         if (this.onClose) {
           this.onClose();
         }
-        
-        // Auto-reconnect if not manually closed
+
+        // Auto-reconnect only if not manually closed
         if (!this.isManualClose && this.reconnectAttempts < this.maxReconnectAttempts) {
           this.reconnectAttempts++;
           const delay = this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
@@ -74,12 +79,15 @@ export class WebSocketService {
     }
   }
 
-  sendMessage(content) {
+  sendMessage(content, options = {}) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({
+      const payload = {
         type: 'chat_message',
         content: content,
-      }));
+        is_ephemeral: !!options.isEphemeral,
+      };
+      if (options.attachmentId) payload.attachment_id = options.attachmentId;
+      this.ws.send(JSON.stringify(payload));
       return true;
     }
     return false;
